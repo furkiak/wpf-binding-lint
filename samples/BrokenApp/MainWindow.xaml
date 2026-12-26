@@ -1,0 +1,23 @@
+<Window x:Class="BrokenApp.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="{Binding Title}" Width="420" Height="380">
+    <StackPanel Margin="16">
+        <TextBlock Text="{Binding Customer.FulName}" />
+        <TextBlock Text="{Binding Customer.Email}" />
+        <TextBlock Text="{Binding status}" />
+        <TextBlock Text="{Binding ElementName=OrderList, Path=Items.Cuont}" />
+        <TextBlock Text="{Binding DataContext.Totl, RelativeSource={RelativeSource AncestorType=Window}}" />
+        <ListBox x:Name="OrderList" ItemsSource="{Binding Orders}">
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{Binding Number}" />
+                        <TextBlock Text="{Binding Amuont, StringFormat=' {0:N2}'}" />
+                    </StackPanel>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+        <ContentControl x:Name="Late" />
+    </StackPanel>
+</Window>

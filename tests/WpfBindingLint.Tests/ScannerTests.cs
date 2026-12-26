@@ -1,0 +1,195 @@
+using Xunit;
+
+namespace WpfBindingLint.Tests;
+
+public sealed class ScannerTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("wbl").FullName;
+
+    public void Dispose() => Directory.Delete(_dir, recursive: true);
+
+    private const string Namespaces =
+        "xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" " +
+        "xmlns:d=\"http://schemas.microsoft.com/expression/blend/2008\" xmlns:vm=\"clr-namespace:App\"";
+
+    private void Write(string name, string text) => File.WriteAllText(Path.Combine(_dir, name), text);
+
+    /// <summary>Scans a window whose DataContext is App.Vm; returns "rule: message" per finding.</summary>
+    private List<string> Scan(string body, string vm, string codeBehind = "DataContext = new Vm();")
+    {
+        Write("Main.xaml", $"<Window x:Class=\"App.Main\" {Namespaces}>{body}</Window>");
+        Write("Main.xaml.cs", $"namespace App; public partial class Main {{ public Main() {{ {codeBehind} }} }}");
+        Write("Vm.cs", "namespace App; " + vm);
+        return Run().Findings.Select(f => $"{f.Rule.Id}: {f.Message}").ToList();
+    }
+
+    private ScanResult Run() => new Scanner().Scan(_dir);
+
+    [Fact]
+    public void MisspelledPathIsReportedWithSuggestion() =>
+        Assert.Equal(["WBL001: Vm has no property 'Naem'. Did you mean 'Name'?"],
+            Scan("<TextBlock Text='{Binding Naem}'/>", "public class Vm { public string Name { get; set; } }"));
+
+    [Theory]
+    [InlineData("{Binding Name}")]
+    [InlineData("{Binding}")]
+    [InlineData("{Binding Path=Name, StringFormat={}{0:N2}}")]
+    [InlineData("{Binding Name.Length}")]
+    [InlineData("{Binding Items[0].Id}")]
+    [InlineData("{Binding Items/Id}")]
+    [InlineData("{Binding Items.Count}")]
+    [InlineData("{Binding (Validation.Errors)[0].ErrorContent}")]
+    [InlineData("{Binding Whatever, Source={StaticResource x}}")]
+    [InlineData("{Binding ActualWidth, RelativeSource={RelativeSource Self}}")]
+    [InlineData("{Binding Title, RelativeSource={RelativeSource AncestorType={x:Type Window}}}")]
+    [InlineData("{Binding DataContext.Name, RelativeSource={RelativeSource FindAncestor, AncestorType=vm:Main}}")]
+    [InlineData("{Binding Any.Thing}")]
+    public void ValidBindingsAreQuiet(string binding) =>
+        Assert.Empty(Scan($"<TextBlock Text='{binding}'/>",
+            "public class Vm { public string Name { get; set; } public System.Collections.Generic.List<Item> Items { get; } public object Any { get; } } public class Item { public int Id { get; } }"));
+
+    [Theory]
+    [InlineData("{Binding Items[0].Idd}", "Item", "Idd")]
+    [InlineData("{Binding Items/Idd}", "Item", "Idd")]
+    [InlineData("{Binding ActualWidht, RelativeSource={RelativeSource Self}}", "TextBlock", "ActualWidht")]
+    [InlineData("{Binding DataContext.Itemz, RelativeSource={RelativeSource AncestorType=Window}}", "Vm", "Itemz")]
+    [InlineData("{Binding DataContext.Itemz, ElementName=Me}", "Vm", "Itemz")]
+    public void BrokenPathsAreFollowed(string binding, string type, string name) =>
+        Assert.StartsWith($"WBL001: {type} has no property '{name}'.", Assert.Single(Scan($"<TextBlock x:Name='Me' Text='{binding}'/>",
+            "public class Vm { public System.Collections.Generic.List<Item> Items { get; } } public class Item { public int Id { get; } }")));
+
+    [Theory]
+    [InlineData("public string Name;", "a field")]
+    [InlineData("string Name { get; set; }", "a private property")]
+    [InlineData("internal string Name { get; set; }", "an internal property")]
+    [InlineData("public string Name() => null;", "a method")]
+    public void OnlyPublicPropertiesCount(string member, string what) =>
+        Assert.Equal([$"WBL002: 'Name' is {what} of Vm; WPF binds to public properties only."],
+            Scan("<TextBlock Text='{Binding Name}'/>", $"public class Vm {{ {member} }}"));
+
+    [Theory]
+    [InlineData("<TextBox Text='{Binding Name}'/>", 1)]
+    [InlineData("<TextBox Text='{Binding Name, Mode=OneWay}'/>", 0)]
+    [InlineData("<TextBlock Text='{Binding Name}'/>", 0)]
+    [InlineData("<TextBlock Text='{Binding Name, Mode=TwoWay}'/>", 1)]
+    [InlineData("<CheckBox IsChecked='{Binding Flag}'/>", 1)]
+    [InlineData("<ProgressBar Value='{Binding Progress}'/>", 1)]
+    [InlineData("<ProgressBar Value='{Binding Writable}'/>", 0)]
+    public void TwoWayNeedsASetter(string xaml, int count)
+    {
+        var found = Scan(xaml, "public class Vm { public string Name { get; } public bool Flag => true; public double Progress { get; private set; } public double Writable { get; set; } }");
+        Assert.Equal(count, found.Count);
+        Assert.All(found, f => Assert.StartsWith("WBL003", f));
+    }
+
+    [Fact]
+    public void MvvmToolkitMembersAreKnown()
+    {
+        const string vm = """
+            using CommunityToolkit.Mvvm.ComponentModel; using CommunityToolkit.Mvvm.Input;
+            public partial class Vm : ObservableObject {
+                [ObservableProperty] private string _userName;
+                [RelayCommand] private void Save() { }
+                [RelayCommand(IncludeCancelCommand = true)] private Task LoadAsync(CancellationToken t) => null;
+            }
+            """;
+        Assert.Equal(["WBL001: Vm has no property 'UserNme'. Did you mean 'UserName'?"],
+            Scan("<TextBox Text='{Binding UserName}'/><Button Command='{Binding SaveCommand}'/><Button Command='{Binding LoadCommand}'/>" +
+                 "<Button Command='{Binding LoadCancelCommand}'/><TextBlock Text='{Binding UserNme}'/>", vm));
+    }
+
+    [Theory]
+    [InlineData("public class Vm : SomePackage.Screen { }")]
+    [InlineData("public class Vm : System.Dynamic.DynamicObject { }")]
+    [InlineData("public class Vm { } public class Special : Vm { public int Missing { get; } }")]
+    [InlineData("[Generate] public partial class Vm { }")]
+    [InlineData("public class Vm {\n#if SOMETHING\npublic int Missing { get; }\n#endif\n}")]
+    public void NothingIsReportedWhenTheTypeIsNotFullyKnown(string vm) =>
+        Assert.Empty(Scan("<TextBlock Text='{Binding Missing}'/>", vm));
+
+    [Fact]
+    public void ItemTemplatesAndColumnsSeeTheItem()
+    {
+        const string vm = "public class Vm { public Item[] Items { get; } } public class Item { public int Id { get; } public Item[] Children { get; } }";
+        Assert.Equal(4, Scan("""
+            <ListBox ItemsSource='{Binding Items}'><ListBox.ItemTemplate><DataTemplate><TextBlock Text='{Binding Id}'/><TextBlock Text='{Binding Bad1}'/></DataTemplate></ListBox.ItemTemplate></ListBox>
+            <DataGrid ItemsSource='{Binding Items}'><DataGrid.Columns><DataGridTextColumn Header='{Binding Unknown}' Binding='{Binding Bad2}'/>
+              <DataGridTemplateColumn><DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text='{Binding Bad3}'/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn></DataGrid.Columns></DataGrid>
+            <TreeView ItemsSource='{Binding Items}'><TreeView.Resources><HierarchicalDataTemplate DataType='{x:Type vm:Item}' ItemsSource='{Binding Children}'><TextBlock Text='{Binding Bad4}'/></HierarchicalDataTemplate></TreeView.Resources></TreeView>
+            """, vm).Count(f => f.StartsWith("WBL001: Item has no property 'Bad")));
+    }
+
+    [Fact]
+    public void TemplatesOfUnknownContentAreSkipped() =>
+        Assert.DoesNotContain(Scan("""
+            <Window.Resources><Style TargetType='Button'><Setter Property='Tag' Value='{Binding Nope}'/></Style><DataTemplate x:Key='a'><TextBlock Text='{Binding Nope}'/></DataTemplate></Window.Resources>
+            <ContentControl Content='{Binding}'><ContentControl.ContentTemplate><DataTemplate><TextBlock Text='{Binding Nope}'/></DataTemplate></ContentControl.ContentTemplate></ContentControl>
+            """.ReplaceLineEndings(" "), "public class Vm { }"), f => f.Contains("Nope"));
+
+    [Fact]
+    public void ViewGetsTheContextOfItsDataTemplate()
+    {
+        Write("Child.xaml", $"<UserControl x:Class=\"App.Child\" {Namespaces}><TextBlock Text=\"{{Binding Wrong}}\"/></UserControl>");
+        Write("Child.xaml.cs", "namespace App; public partial class Child { }");
+        var found = Scan("<Window.Resources><DataTemplate DataType='{x:Type vm:Item}'><vm:Child/></DataTemplate></Window.Resources>",
+            "public class Vm { } public class Item { public int Id { get; } }");
+        Assert.Equal(["WBL001: Item has no property 'Wrong'."], found);
+    }
+
+    [Fact]
+    public void InjectedViewModelBeatsTheDesignTimeOne()
+    {
+        Write("Main.xaml", $"<Window x:Class=\"App.Main\" {Namespaces} d:DataContext=\"{{d:DesignInstance vm:Main}}\"><TextBlock Text=\"{{Binding Name}}\"/><TextBlock Text=\"{{Binding Nam}}\"/></Window>");
+        Write("Main.xaml.cs", "namespace App; public partial class Main { public Main(Vm vm) { DataContext = vm; } } public class Vm { public int Name { get; } }");
+        Assert.Equal("Vm has no property 'Nam'. Did you mean 'Name'?", Assert.Single(Run().Findings).Message);
+    }
+
+    [Fact]
+    public void WindowAsItsOwnContextKnowsWpfProperties() =>
+        Assert.Equal(["WBL001: Main has no property 'Titel'. Did you mean 'Title'?"],
+            Scan("<TextBlock Text='{Binding Title}'/><TextBlock Text='{Binding Titel}'/>", "public class Vm { }", "DataContext = this;"));
+
+    [Fact]
+    public void DependencyPropertiesAreFoundByTheirRegisteredName()
+    {
+        Write("Extra.cs", """
+            using System.Windows; namespace App;
+            public partial class Main {
+                private static readonly DependencyProperty NoteProperty = DependencyProperty.Register("Note", typeof(string), typeof(Main));
+                private static readonly DependencyProperty HintProperty = DependencyProperty.Register("Hint", typeof(string), typeof(Main));
+                internal string Hint => (string)GetValue(HintProperty);
+            }
+            """);
+        Assert.Empty(Scan("<TextBox Text='{Binding Note}'/><TextBox Text='{Binding Hint}'/>", "public class Vm { }", "DataContext = this;"));
+    }
+
+    [Fact]
+    public void PositionPointsAtTheBrokenStep()
+    {
+        Write("Main.xaml", $"<Window x:Class=\"App.Main\" {Namespaces}>\n  <TextBlock Text=\"{{Binding Path=Name.Lenght}}\"/>\n</Window>");
+        Write("Main.xaml.cs", "namespace App; public partial class Main { public Main() { DataContext = new Vm(); } } public class Vm { public string Name { get; } }");
+        var f = Assert.Single(Run().Findings);
+        Assert.Equal((2, 39), (f.Line, f.Column));
+    }
+
+    [Theory]
+    [InlineData("<!-- wpf-binding-lint-disable WBL001 -->\n<TextBlock Text='{Binding Nope}'/>", 0)]
+    [InlineData("<TextBlock Text='{Binding Nope}'/> <!-- wpf-binding-lint-disable-line -->", 0)]
+    [InlineData("<!-- wpf-binding-lint-disable WBL003 -->\n<TextBlock Text='{Binding Nope}'/>", 1)]
+    public void FindingsCanBeSuppressed(string xaml, int count) =>
+        Assert.Equal(count, Scan("\n" + xaml + "\n", "public class Vm { }").Count);
+
+    [Fact]
+    public void ExitCodeAndFormats()
+    {
+        Scan("<TextBlock Text='{Binding Nope}'/>", "public class Vm { }");
+        foreach (var format in new[] { "text", "json", "sarif" })
+        {
+            var output = new StringWriter();
+            Assert.Equal(1, Program.Run([_dir, "--format", format], output));
+            Assert.Contains("WBL001", output.ToString());
+        }
+        Assert.Equal(0, Program.Run([_dir, "--ignore", "WBL001"], TextWriter.Null));
+        Assert.Equal(0, Program.Run([_dir, "--fail-on", "none"], TextWriter.Null));
+    }
+}

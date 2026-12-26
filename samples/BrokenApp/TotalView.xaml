@@ -1,0 +1,12 @@
+<UserControl x:Class="BrokenApp.TotalView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:BrokenApp">
+    <StackPanel>
+        <!-- Fine: WPF finds a dependency property by its registered name, whatever the C# property looks like -->
+        <TextBlock Text="{Binding Note, RelativeSource={RelativeSource AncestorType=local:TotalView}}" />
+        <TextBox Text="{Binding Hint, RelativeSource={RelativeSource AncestorType=local:TotalView}}" />
+        <!-- TextBox.Text is two-way by default, and Total has no setter -->
+        <TextBox Text="{Binding Total}" />
+    </StackPanel>
+</UserControl>

@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>wpf-binding-lint</ToolCommandName>
+    <PackageId>wpf-binding-lint</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>furkiak</Authors>
+    <Description>Finds broken WPF bindings before you run the app: misspelled paths, bindings to fields, two-way bindings to read-only properties. Reads the source, no build needed.</Description>
+    <PackageTags>wpf;xaml;binding;mvvm;lint;analyzer;sarif</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/furkiak/wpf-binding-lint</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/furkiak/wpf-binding-lint</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.3.0" />
+    <EmbeddedResource Include="WpfStubs.txt" LogicalName="WpfStubs.txt" />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <InternalsVisibleTo Include="WpfBindingLint.Tests" />
+  </ItemGroup>
+
+</Project>
