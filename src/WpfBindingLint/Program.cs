@@ -158,6 +158,8 @@ internal static class Report
         sb.AppendLine(C(summary, findings.Count == 0 ? "32" : "31"));
         if (result.Checked < result.Bindings)
             sb.AppendLine("The others are skipped because the type of their source is not known from the code.");
+        if (result.Checked < result.Bindings && result.NotRestored)
+            sb.AppendLine("Some projects have NuGet packages that are not restored. Run 'dotnet restore' first to check more.");
         return sb.ToString();
     }
 
@@ -169,6 +171,8 @@ internal static class Report
             xamlFiles = result.XamlFiles,
             bindings = result.Bindings,
             @checked = result.Checked,
+            packageLibraries = result.PackageLibraries,
+            notRestored = result.NotRestored,
             findings = result.Findings.Select(f => new
             {
                 rule = f.Rule.Id,

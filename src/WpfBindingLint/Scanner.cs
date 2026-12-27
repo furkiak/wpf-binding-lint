@@ -17,8 +17,8 @@ public sealed class Scanner(IEnumerable<string>? ignored = null)
         string root = Directory.Exists(path) ? Path.GetFullPath(path) : ProjectFolder(Path.GetFullPath(path));
         var files = Enumerate(root).ToList();
         var xaml = files.Where(f => f.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase)).Select(XamlSource.Load).OfType<XamlSource>().ToList();
-        var code = new CodeModel(files.Where(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)), string.Concat(xaml.Select(x => x.GeneratedClass())),
-            xaml.Select(x => x.ClassName).OfType<string>());
+        var packages = PackageSet.Load(root, files);
+        var code = new CodeModel(files, xaml, packages.Libraries);
         var views = xaml.Select(x => new XamlFile(x, code)).ToList();
 
         // A view without a DataContext of its own gets the one of the place that uses it, so go round until that settles.
@@ -48,7 +48,7 @@ public sealed class Scanner(IEnumerable<string>? ignored = null)
         foreach (var view in scanned) view.Check(_ignored);
         return new ScanResult(
             scanned.SelectMany(v => v.Findings).OrderBy(f => f.File, StringComparer.Ordinal).ThenBy(f => f.Line).ThenBy(f => f.Column).ToList(),
-            scanned.Count, scanned.Sum(v => v.BindingCount), scanned.Sum(v => v.CheckedCount));
+            scanned.Count, scanned.Sum(v => v.BindingCount), scanned.Sum(v => v.CheckedCount), packages.Libraries.Count, packages.NotRestored);
     }
 
     private static string ProjectFolder(string file)
@@ -94,14 +94,16 @@ internal sealed record XamlSource(string Path, string Text, XElement Root)
     public string? ClassName => Root.Attribute(XName.Get("Class", XamlFile.X))?.Value.Split('.')[^1];
 
     /// <summary>What the XAML compiler adds to the code-behind class: its base class.</summary>
-    public string GeneratedClass()
+    /// <param name="findNamespace">The C# namespace of a control from a package, by XML namespace and name.</param>
+    public string GeneratedClass(Func<string, string, string?> findNamespace)
     {
         if (Root.Attribute(XName.Get("Class", XamlFile.X))?.Value is not { } full || !Regex.IsMatch(full, @"^[\w.]+$")) return "";
         int dot = full.LastIndexOf('.');
         string name = Root.Name.LocalName, xmlns = Root.Name.NamespaceName;
         string baseType = Root.Attribute(XName.Get("TypeArguments", XamlFile.X)) != null ? "UnknownGenericBase"
             : xmlns.StartsWith("clr-namespace:") ? "global::" + xmlns["clr-namespace:".Length..].Split(';')[0].Trim() + "." + name
-            : xmlns == XamlFile.Wpf ? WpfType(name) : "UnknownBase_" + name;
+            : xmlns == XamlFile.Wpf ? WpfType(name)
+            : findNamespace(xmlns, name) is { } package ? "global::" + package + "." + name : "UnknownBase_" + name;
         string declaration = $"partial class {full[(dot + 1)..]} : {baseType} {{ }}\n";
         return dot < 0 ? declaration : $"namespace {full[..dot]} {{ {declaration} }}\n";
     }
@@ -432,7 +434,9 @@ internal sealed class XamlFile
             if (relativeSource is not MarkupExtension { Name: "RelativeSource" } relative) return null;
             string? mode = relative.GetString("Mode") ?? (relative.Positional.Count > 0 ? relative.Positional[0].Value as string : null);
             var ancestor = relative.Get("AncestorType") ?? (relative.Positional.Count > 1 ? relative.Positional[1].Value : null);
-            if (mode == "Self")
+            if (mode == "TemplatedParent") (target, type) = (null, TemplatedType(element));
+            else if (mode == "Self" && element.Name.LocalName is "Setter" or "DataTrigger" or "Condition") (target, type) = (null, StyledType(element));
+            else if (mode == "Self")
             {
                 // In a setter or trigger, Self is the styled element, not the Setter.
                 target = element;
@@ -453,6 +457,32 @@ internal sealed class XamlFile
         if (!throughContext) return type;
         steps.RemoveAt(0);
         return target != null && _contexts.TryGetValue(target, out var found) ? found : null;
+    }
+
+    /// <summary>The control a template is for, seen from an element in the template.</summary>
+    private ITypeSymbol? TemplatedType(XElement element)
+    {
+        foreach (var a in element.AncestorsAndSelf())
+        {
+            // A trigger or setter without TargetName is about the control itself, and a style about whatever uses it.
+            if (a.Name.LocalName is "Setter" or "Style" or "Condition" or "DataTemplate" or "HierarchicalDataTemplate" or "ItemsPanelTemplate" ||
+                a.Name.LocalName.EndsWith("Trigger")) return null;
+            if (a.Name.LocalName != "ControlTemplate") continue;
+            if (a.Attribute("TargetType") is { } target) return ResolveTypeName(target.Value, a);
+            return a.Parent is { Name.LocalName: "Setter.Value", Parent: { } setter } ? StyledType(setter) : null;
+        }
+        return null;
+    }
+
+    /// <summary>The TargetType of the style that a setter or trigger is directly in.</summary>
+    private ITypeSymbol? StyledType(XElement element)
+    {
+        foreach (var a in element.Ancestors())
+        {
+            if (a.Name.LocalName is "Setter" or "ControlTemplate" or "DataTemplate" or "HierarchicalDataTemplate") return null;
+            if (a.Name.LocalName == "Style") return a.Attribute("TargetType") is { } target ? ResolveTypeName(target.Value, a) : null;
+        }
+        return null;
     }
 
     private ITypeSymbol? ContextFromAttribute(XElement element, ITypeSymbol? parentContext) =>

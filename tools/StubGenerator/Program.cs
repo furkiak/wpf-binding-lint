@@ -30,6 +30,11 @@ foreach (var ns in types)
                      .Where(p => p.GetIndexParameters().Length == 0 && p.GetMethod?.IsPublic == true).OrderBy(p => p.Name, StringComparer.Ordinal))
             sb.Append("public ").Append(p.GetMethod!.IsStatic ? "static " : "").Append(Name(p.PropertyType)).Append(' ').Append(p.Name)
               .Append(p.SetMethod?.IsPublic == true ? "{get;set;}" : "{get;}");
+        // Attached properties such as ToolBar.OverflowMode have no C# property, but WPF finds them by name on their owner.
+        foreach (var f in t.GetFields(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly)
+                     .Where(f => f.FieldType == typeof(System.Windows.DependencyProperty) && f.Name.EndsWith("Property") && t.GetProperty(f.Name[..^8]) == null)
+                     .OrderBy(f => f.Name, StringComparer.Ordinal))
+            sb.Append("public static readonly global::System.Windows.DependencyProperty ").Append(f.Name).Append(';');
         sb.Append("}\n");
     }
     sb.Append("}\n");

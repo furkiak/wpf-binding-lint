@@ -163,6 +163,53 @@ public sealed class ScannerTests : IDisposable
         Assert.Empty(Scan("<TextBox Text='{Binding Note}'/><TextBox Text='{Binding Hint}'/>", "public class Vm { }", "DataContext = this;"));
     }
 
+    [Theory]
+    [InlineData("<ControlTemplate TargetType='vm:Dial'>{0}</ControlTemplate>", 1)]
+    [InlineData("<Style TargetType='vm:Dial'><Setter Property='Template'><Setter.Value><ControlTemplate>{0}</ControlTemplate></Setter.Value></Setter></Style>", 1)]
+    [InlineData("<ControlTemplate>{0}</ControlTemplate>", 0)]
+    [InlineData("<ControlTemplate TargetType='vm:Dial'><ContentControl><ContentControl.ContentTemplate><DataTemplate>{0}</DataTemplate></ContentControl.ContentTemplate></ContentControl></ControlTemplate>", 0)]
+    public void TemplatedParentIsTheTargetType(string template, int count)
+    {
+        const string code = "public class Vm { } public class Dial : System.Windows.Controls.Control { public int Angle { get; set; } }";
+        string body = template.Replace("{0}", "<TextBlock Tag='{Binding Angle, RelativeSource={RelativeSource TemplatedParent}}' Text='{Binding Angel, RelativeSource={RelativeSource TemplatedParent}}'/>");
+        var found = Scan($"<Window.Resources>{body}</Window.Resources>", code);
+        Assert.Equal(count, found.Count);
+        Assert.All(found, f => Assert.Equal("WBL001: Dial has no property 'Angel'. Did you mean 'Angle'?", f));
+    }
+
+    [Theory]
+    [InlineData("<Style TargetType='Button'><Setter Property='Tag' Value='{Binding Contnt, RelativeSource={RelativeSource Self}}'/></Style>", 1)]
+    [InlineData("<Style TargetType='Button'><Setter Property='Tag' Value='{Binding Content, RelativeSource={RelativeSource Self}}'/></Style>", 0)]
+    [InlineData("<Style TargetType='Button'><Style.Triggers><DataTrigger Binding='{Binding Contnt, RelativeSource={RelativeSource Self}}' Value='1'/></Style.Triggers></Style>", 1)]
+    [InlineData("<Style TargetType='ToolBar'><Setter Property='Tag' Value='{Binding OverflowMode, RelativeSource={RelativeSource Self}}'/></Style>", 0)]
+    [InlineData("<Style TargetType='Control'><Setter Property='Tag' Value='{Binding Text, RelativeSource={RelativeSource Self}}'/></Style>", 0)]
+    [InlineData("<Style><Setter Property='Tag' Value='{Binding Contnt, RelativeSource={RelativeSource Self}}'/></Style>", 0)]
+    public void SelfInAStyleIsTheStyledControl(string style, int count) =>
+        Assert.Equal(count, Scan($"<Window.Resources>{style}</Window.Resources>", "public class Vm { }").Count);
+
+    [Fact]
+    public void ProjectUsingsReachTheFilesOfTheProjectOnly()
+    {
+        Write("App.csproj", "<Project><ItemGroup><Using Include=\"Deep.Models\" /></ItemGroup></Project>");
+        Write("Models.cs", "namespace Deep.Models { public class Base { public int Id { get; } } }");
+        Assert.Equal(["WBL001: Vm has no property 'Idd'. Did you mean 'Id'?"], Scan("<TextBlock Text='{Binding Idd}'/>", "public class Vm : Base { }"));
+    }
+
+    [Fact]
+    public void APortToAvaloniaDoesNotMixIn()
+    {
+        Write("Other.cs", "using Avalonia.Controls; namespace App { public class Vm : Panel { } }");
+        Assert.Equal(["WBL001: Vm has no property 'Naem'. Did you mean 'Name'?"],
+            Scan("<TextBlock Text='{Binding Naem}'/>", "public class Vm { public string Name { get; } }"));
+    }
+
+    [Fact]
+    public void TwoClassesWithOneNameAreSkipped()
+    {
+        Write("Other.cs", "namespace App { public class Vm { public int Other { get; } } }");
+        Assert.Empty(Scan("<TextBlock Text='{Binding Nope}'/>", "public class Vm { public string Name { get; } }"));
+    }
+
     [Fact]
     public void PositionPointsAtTheBrokenStep()
     {

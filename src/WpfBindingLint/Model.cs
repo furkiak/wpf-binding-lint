@@ -7,7 +7,7 @@ public sealed record Rule(string Id, Severity Severity, string Title, string Hel
 public sealed record Finding(Rule Rule, string File, int Line, int Column, string Message);
 
 /// <summary>What a scan covered: a binding whose source type is not known is counted, never guessed at.</summary>
-public sealed record ScanResult(List<Finding> Findings, int XamlFiles, int Bindings, int Checked);
+public sealed record ScanResult(List<Finding> Findings, int XamlFiles, int Bindings, int Checked, int PackageLibraries = 0, bool NotRestored = false);
 
 public static class Rules
 {
