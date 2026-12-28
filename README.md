@@ -2,6 +2,9 @@
 
 **Finds broken WPF bindings before you run the app.**
 
+[![CI](https://github.com/furkiak/wpf-binding-lint/actions/workflows/ci.yml/badge.svg)](https://github.com/furkiak/wpf-binding-lint/actions/workflows/ci.yml)
+[![NuGet](https://img.shields.io/nuget/v/wpf-binding-lint)](https://www.nuget.org/packages/wpf-binding-lint)
+
 A typo in a binding does not fail the build and does not crash the app. The control just stays empty, and the only trace is a line in the debug output that nobody reads. `wpf-binding-lint` reads your XAML and C# and points at the line.
 
 ![A window whose labels stay empty, next to the output that names each broken binding](docs/demo.png)
@@ -14,7 +17,7 @@ The window on the left is the sample in this repository, running. It builds with
 dotnet tool install -g wpf-binding-lint
 ```
 
-Needs the .NET 8 SDK or newer. It only reads files: nothing is built, and WPF does not have to be installed.
+Needs the .NET 8 SDK or newer. It only reads files: nothing is built, and WPF does not have to be installed, so it also runs on Linux and macOS.
 
 Run `dotnet restore` first if your view models or controls use NuGet packages. Their types are then known too; without it those bindings are skipped.
 
@@ -38,7 +41,7 @@ The exit code is 1 when something is found, so it can fail a CI build. Suppress 
 
 ```yaml
 - run: dotnet restore   # optional: lets it read the types of your NuGet packages
-- uses: furkiak/wpf-binding-lint@main
+- uses: furkiak/wpf-binding-lint@v0.1.0
   with:
     path: .
 ```
@@ -60,6 +63,8 @@ The exit code is 1 when something is found, so it can fail a CI build. Suppress 
 - `ElementName`, and `RelativeSource` with `Self`, `AncestorType` or `TemplatedParent`, also in styles and control templates
 
 `[ObservableProperty]` and `[RelayCommand]` of the MVVM Toolkit are understood.
+
+A large code base takes a few seconds: WolvenKit, with 18,613 C# files and 144 XAML files, is scanned in 12 seconds on a desktop PC.
 
 **When it does not know the type, it says nothing.** The last line always tells how many bindings were checked. Those it skips have a source only known at run time, or a type from a package that is not restored.
 
