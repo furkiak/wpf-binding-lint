@@ -35,6 +35,8 @@ internal sealed class CodeModel
     private readonly HashSet<IAssemblySymbol> _packages = new(SymbolEqualityComparer.Default);
     private readonly Lazy<List<INamedTypeSymbol>> _libraryTypes;
     private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _derived = new(SymbolEqualityComparer.Default);
+    private readonly Lazy<ILookup<INamedTypeSymbol, INamedTypeSymbol>> _sourceChildren;
+    private readonly Lazy<ILookup<INamedTypeSymbol, INamedTypeSymbol>> _libraryChildren;
     private readonly Dictionary<ITypeSymbol, bool> _open = new(SymbolEqualityComparer.Default);
 
     /// <summary>What the code assigns to the DataContext of a view, by view type. A null entry is something unknown.</summary>
@@ -101,11 +103,24 @@ internal sealed class CodeModel
                 CollectTypes(assembly.GlobalNamespace, types);
             return types;
         });
-        foreach (var tree in trees)
+        _sourceChildren = new(() => Children(_types));
+        _libraryChildren = new(() => Children(_libraryTypes.Value));
+        // Asking for types is the slow part of a scan, so the files are read side by side and their results joined in order.
+        foreach (var found in trees.AsParallel().AsOrdered().Select(tree => CollectContexts(tree, names)))
         {
-            var root = tree.GetRoot();
-            CollectContexts(tree, root, names);
+            CreatedInCode.UnionWith(found.Created);
+            foreach (var (owner, element) in found.Elements)
+            {
+                if (!AssignedElements.TryGetValue(owner, out var elements)) AssignedElements[owner] = elements = [];
+                elements.Add(element);
+            }
+            foreach (var (view, context) in found.Contexts)
+            {
+                if (!AssignedContexts.TryGetValue(view, out var contexts)) AssignedContexts[view] = contexts = [];
+                contexts.Add(context);
+            }
         }
+       
     }
 
     /// <summary>
@@ -264,11 +279,30 @@ internal sealed class CodeModel
     private List<INamedTypeSymbol> Derived(INamedTypeSymbol type)
     {
         type = type.OriginalDefinition;
-        if (!_derived.TryGetValue(type, out var list))
-            _derived[type] = list = type.IsSealed || type.IsValueType ? [] :
-                (IsSource(type) ? _types : _types.Concat(_libraryTypes.Value)).Where(t => !SymbolEqualityComparer.Default.Equals(t, type) && IsA(t, type)).ToList();
+        if (_derived.TryGetValue(type, out var list)) return list;
+        _derived[type] = list = [];
+        if (type.IsSealed || type.IsValueType) return list;
+
+        // A library type cannot derive from a source type, so the libraries are only read for a library type.
+        ILookup<INamedTypeSymbol, INamedTypeSymbol>[] children = IsSource(type) ? [_sourceChildren.Value] : [_sourceChildren.Value, _libraryChildren.Value];
+        var seen = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default) { type };
+        var queue = new Queue<INamedTypeSymbol>([type]);
+        while (queue.TryDequeue(out var parent))
+            foreach (var lookup in children)
+                foreach (var child in lookup[parent])
+                    if (seen.Add(child.OriginalDefinition))
+                    {
+                        list.Add(child);
+                        queue.Enqueue(child.OriginalDefinition);
+                    }
         return list;
     }
+
+    /// <summary>The types by what they derive from or implement directly. Working out the base of every type is slow, so it is done side by side.</summary>
+    private static ILookup<INamedTypeSymbol, INamedTypeSymbol> Children(List<INamedTypeSymbol> types) =>
+        types.AsParallel().AsOrdered()
+            .SelectMany(t => t.Interfaces.Concat(t.BaseType is { } b ? [b] : []).Select(parent => (Parent: parent.OriginalDefinition, Child: t)))
+            .ToLookup(x => x.Parent, x => x.Child, (IEqualityComparer<INamedTypeSymbol>)SymbolEqualityComparer.Default);
 
     private static bool Has(ISymbol symbol, string attribute) =>
         symbol.GetAttributes().Any(a => a.AttributeClass?.Name is { } n && (n == attribute || n == attribute + "Attribute"));
@@ -308,28 +342,31 @@ internal sealed class CodeModel
 
     private static void CollectTypes(INamespaceOrTypeSymbol container, List<INamedTypeSymbol> types)
     {
-        foreach (var member in container.GetMembers())
+        // Only the nested types of a type: asking for all its members makes the compiler work out every one of them.
+        if (container is INamespaceSymbol space)
+            foreach (var ns in space.GetNamespaceMembers()) CollectTypes(ns, types);
+        foreach (var type in container.GetTypeMembers())
         {
-            if (member is INamespaceSymbol ns) CollectTypes(ns, types);
-            else if (member is INamedTypeSymbol type)
-            {
-                types.Add(type);
-                CollectTypes(type, types);
-            }
+            types.Add(type);
+            CollectTypes(type, types);
         }
     }
 
-    private void CollectContexts(SyntaxTree tree, SyntaxNode root, HashSet<string> viewNames)
+    private sealed record FileContexts(List<INamedTypeSymbol> Created, List<(INamedTypeSymbol Owner, string Element)> Elements,
+        List<(INamedTypeSymbol View, ITypeSymbol? Context)> Contexts);
+
+    private FileContexts CollectContexts(SyntaxTree tree, HashSet<string> viewNames)
     {
+        var found = new FileContexts([], [], []);
         SemanticModel? model = null;
-        foreach (var node in root.DescendantNodes())
+        foreach (var node in tree.GetRoot().DescendantNodes())
         {
-            // Other types are of no interest, and asking for the type is the slow part of a scan.
+            // Other types are of no interest.
             if (node is BaseObjectCreationExpressionSyntax creation &&
                 (creation is not ObjectCreationExpressionSyntax { Type: var t } || viewNames.Contains(t.ToString().Split('.')[^1])))
             {
                 model ??= _compilation.GetSemanticModel(tree);
-                if (model.GetTypeInfo(creation).Type is INamedTypeSymbol created) CreatedInCode.Add(created);
+                if (model.GetTypeInfo(creation).Type is INamedTypeSymbol created) found.Created.Add(created);
             }
             if (node is not AssignmentExpressionSyntax assignment) continue;
 
@@ -351,19 +388,16 @@ internal sealed class CodeModel
             {
                 view = model.GetTypeInfo(receiver).Type as INamedTypeSymbol;
                 if (owner != null && receiver is IdentifierNameSyntax or MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax })
-                {
-                    if (!AssignedElements.TryGetValue(owner!, out var names)) AssignedElements[owner!] = names = [];
-                    names.Add(receiver is IdentifierNameSyntax id ? id.Identifier.ValueText : ((MemberAccessExpressionSyntax)receiver).Name.Identifier.ValueText);
-                }
+                    found.Elements.Add((owner!, receiver is IdentifierNameSyntax id ? id.Identifier.ValueText : ((MemberAccessExpressionSyntax)receiver).Name.Identifier.ValueText));
             }
 
             // Setting the DataContext of one Grid says nothing about other grids.
             if (view == null || !IsSource(view)) continue;
             if (assignment.Right.IsKind(SyntaxKind.NullLiteralExpression)) continue;
-            if (!AssignedContexts.TryGetValue(view, out var contexts)) AssignedContexts[view] = contexts = [];
             var type = model.GetTypeInfo(assignment.Right).Type;
-            contexts.Add(type is null or { TypeKind: TypeKind.Error } ? null : type);
+            found.Contexts.Add((view, type is null or { TypeKind: TypeKind.Error } ? null : type));
         }
+        return found;
     }
 
     /// <summary>Edit distance where swapping two neighbours counts as one mistake, as in Naem.</summary>
