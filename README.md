@@ -3,7 +3,6 @@
 **Finds broken WPF bindings before you run the app.**
 
 [![CI](https://github.com/furkiak/wpf-binding-lint/actions/workflows/ci.yml/badge.svg)](https://github.com/furkiak/wpf-binding-lint/actions/workflows/ci.yml)
-[![NuGet](https://img.shields.io/nuget/v/wpf-binding-lint)](https://www.nuget.org/packages/wpf-binding-lint)
 
 A typo in a binding does not fail the build and does not crash the app. The control just stays empty, and the only trace is a line in the debug output that nobody reads. `wpf-binding-lint` reads your XAML and C# and points at the line.
 
@@ -13,9 +12,16 @@ The window on the left is the sample in this repository, running. It builds with
 
 ## Install
 
+The package is not on NuGet yet. Until it is, build it from this repository:
+
 ```
-dotnet tool install -g wpf-binding-lint
+git clone https://github.com/furkiak/wpf-binding-lint
+cd wpf-binding-lint
+dotnet pack src/WpfBindingLint -c Release -o nupkg
+dotnet tool install -g wpf-binding-lint --add-source nupkg
 ```
+
+The GitHub Action below needs none of this.
 
 Needs the .NET 8 SDK or newer. It only reads files: nothing is built, and WPF does not have to be installed, so it also runs on Linux and macOS.
 
