@@ -45,7 +45,8 @@ public sealed class Scanner(IEnumerable<string>? ignored = null)
 
         string? only = File.Exists(path) ? Path.GetFullPath(path) : null;
         var scanned = views.Where(v => only == null || string.Equals(v.Path, only, StringComparison.OrdinalIgnoreCase)).ToList();
-        foreach (var view in scanned) view.Check(_ignored);
+        var names = new Lazy<Dictionary<string, HashSet<XamlFile>>>(() => XamlFile.Names(views));
+        foreach (var view in scanned) view.Check(_ignored, names);
         return new ScanResult(
             scanned.SelectMany(v => v.Findings).OrderBy(f => f.File, StringComparer.Ordinal).ThenBy(f => f.Line).ThenBy(f => f.Column).ToList(),
             scanned.Count, scanned.Sum(v => v.BindingCount), scanned.Sum(v => v.CheckedCount), packages.Libraries.Count, packages.NotRestored);
@@ -151,10 +152,15 @@ internal sealed class XamlFile
     private readonly List<PendingBinding> _bindings = [];
     private readonly Dictionary<XElement, ITypeSymbol?> _contexts = [];
     private readonly Dictionary<string, XElement?> _names = new(StringComparer.Ordinal);
+    private Lazy<Dictionary<string, HashSet<XamlFile>>> _nameUses = new(() => []);
     private Dictionary<INamedTypeSymbol, XamlFile> _views = new(SymbolEqualityComparer.Default);
 
     private sealed record PendingBinding(XElement Element, XObject Node, string Path, int Offset, ITypeSymbol? Context,
-        string? ElementName, object? RelativeSource, bool OtherSource, string? Mode, string? Target);
+        string? ElementName, object? RelativeSource, bool OtherSource, string? Mode, string? Target)
+    {
+        /// <summary>Where ElementName is written.</summary>
+        public (XObject Node, int Offset) NameAt { get; init; }
+    }
 
     public string Path { get; }
 
@@ -291,7 +297,8 @@ internal sealed class XamlFile
         var (path, offset) = PathOf(binding);
         if (path == null || binding.Named.ContainsKey("XPath")) return;
         _bindings.Add(new PendingBinding(element, node, path, offset, context, binding.GetString("ElementName"), binding.Get("RelativeSource"),
-            binding.Named.ContainsKey("Source"), binding.GetString("Mode"), target));
+            binding.Named.ContainsKey("Source"), binding.GetString("Mode"), target)
+            { NameAt = (node, binding.Named.TryGetValue("ElementName", out var name) ? name.Offset : 0) });
     }
 
     private void AddBindingElement(XElement element, ITypeSymbol? context)
@@ -299,8 +306,12 @@ internal sealed class XamlFile
         if (element.Attribute("Path") is not { } path || element.Attribute("XPath") != null) return;
         object? relative = element.Attribute("RelativeSource") is { } r ? (object?)MarkupExtension.Parse(r.Value) ?? r.Value : null;
         bool other = element.Attribute("Source") != null || element.Elements().Any();
+        // <DataGridTextColumn.Header><Binding Path="X"/></DataGridTextColumn.Header>
+        string? target = element.Parent is { } parent && parent.Name.LocalName.IndexOf('.') is > 0 and var dot ? parent.Name.LocalName[(dot + 1)..] : null;
+        if (target != null && !CodeModel.IsA(TypeOf(element.Parent!.Parent!), "DataGridColumn")) target = null;
         _bindings.Add(new PendingBinding(element.Ancestors().FirstOrDefault(a => !a.Name.LocalName.Contains('.') && !a.Name.LocalName.EndsWith("Binding")) ?? element,
-            path, path.Value, 0, context, element.Attribute("ElementName")?.Value, relative, other, element.Attribute("Mode")?.Value, null));
+            path, path.Value, 0, context, element.Attribute("ElementName")?.Value, relative, other, element.Attribute("Mode")?.Value, target)
+            { NameAt = (element.Attribute("ElementName") ?? path, 0) });
     }
 
     private static (string? Path, int Offset) PathOf(MarkupExtension binding)
@@ -309,10 +320,37 @@ internal sealed class XamlFile
         return binding.Positional.Count > 0 ? (binding.Positional[0].Value as string, binding.Positional[0].Offset) : ("", 0);
     }
 
-    public void Check(HashSet<string> ignored)
+    /// <summary>The files that name an element, by name.</summary>
+    public static Dictionary<string, HashSet<XamlFile>> Names(IEnumerable<XamlFile> views)
     {
+        var names = new Dictionary<string, HashSet<XamlFile>>(StringComparer.Ordinal);
+        foreach (var view in views)
+            foreach (var name in view._root.DescendantsAndSelf().Select(NameOf).OfType<string>())
+            {
+                if (!names.TryGetValue(name, out var files)) names[name] = files = [];
+                files.Add(view);
+            }
+        return names;
+    }
+
+    public void Check(HashSet<string> ignored, Lazy<Dictionary<string, HashSet<XamlFile>>> names)
+    {
+        _nameUses = names;
         foreach (var binding in _bindings)
         {
+            if (IsOnColumn(binding))
+            {
+                CheckedCount++;
+                ReportAt(Rules.ColumnWithoutSource, binding.Node, binding.Offset,
+                    $"{binding.Element.Name.LocalName}.{binding.Target} never gets a value: a DataGrid column is not in the tree, so this binding has no source.");
+                continue;
+            }
+            if (WhyUnreachable(binding) is { } unreachable)
+            {
+                CheckedCount++;
+                ReportAt(Rules.UnreachableName, binding.NameAt.Node, binding.NameAt.Offset, unreachable);
+                continue;
+            }
             var source = SourceOf(binding.Element, binding.Context, binding.ElementName, binding.RelativeSource, binding.OtherSource, binding.Path, out var steps);
             if (source == null || _code.IsOpen(source)) continue;
             CheckedCount++;
@@ -346,13 +384,65 @@ internal sealed class XamlFile
             }
         }
 
-        void Report(Rule rule, PendingBinding binding, PathStep step, string message)
+        void Report(Rule rule, PendingBinding binding, PathStep step, string message) =>
+            ReportAt(rule, binding.Node, binding.Offset + step.Offset, message);
+
+        void ReportAt(Rule rule, XObject node, int offset, string message)
         {
             if (ignored.Contains(rule.Id)) return;
-            var (line, column) = Position(binding.Node, binding.Offset + step.Offset);
+            var (line, column) = Position(node, offset);
             if (!Suppressed(rule.Id, line)) Findings.Add(new Finding(rule, Path, line, column, message));
         }
     }
+
+    /// <summary>
+    /// True for a binding on a property of a DataGrid column that needs a DataContext, an ancestor or a name to find its source.
+    /// WPF: "Cannot find governing FrameworkElement or FrameworkContentElement for target element".
+    /// </summary>
+    private bool IsOnColumn(PendingBinding binding)
+    {
+        // WPF says nothing about Width, so neither do we. The columns of a GridView do work.
+        if (binding.OtherSource || binding.Target is null or "Width" || !CodeModel.IsA(TypeOf(binding.Element), "DataGridColumn")) return false;
+        if (binding.RelativeSource is not (null or MarkupExtension { Name: "RelativeSource" })) return false;
+        if (binding.RelativeSource is MarkupExtension relative &&
+            (relative.GetString("Mode") ?? (relative.Positional.Count > 0 ? relative.Positional[0].Value as string : null)) is not (null or "FindAncestor")) return false;
+        // Binding, SelectedItemBinding and the like take the binding itself, for the cells.
+        var member = _code.Find(TypeOf(binding.Element)!, binding.Target);
+        return member is { Kind: MemberKind.Property, Type: { } type } && !CodeModel.IsA(type, "BindingBase");
+    }
+
+    /// <summary>Why ElementName finds nothing, or null when it does or may.</summary>
+    private string? WhyUnreachable(PendingBinding binding)
+    {
+        if (binding.ElementName is not { Length: > 0 } name || binding.OtherSource || binding.RelativeSource != null) return null;
+
+        bool inTemplate = false;
+        foreach (var a in binding.Element.AncestorsAndSelf())
+        {
+            if (a == _root) break;
+            string local = a.Name.LocalName;
+            string? popup = a.Name.NamespaceName == Wpf && local is "ContextMenu" or "ToolTip" ? local : local.EndsWith(".ToolTip") ? "ToolTip" : null;
+            if (!inTemplate && popup != null)
+                return _code.Mentions("SetNameScope") ? null : $"'{name}' cannot be found from here: a {popup} is not in the tree of the window.";
+            if (IsTemplate(a) || local == "Style" || local.EndsWith("Resources")) inTemplate = true;
+        }
+
+        // From a template the search goes on where the template is used, which can be another file, or the template of a package.
+        // The root of a view, and a view that is used in a template, see the names around them.
+        if (name.StartsWith("PART_") || _nameUses.Value.TryGetValue(name, out var files) && files.Any(f => f != this)) return null;
+        var named = _root.DescendantsAndSelf().Where(e => NameOf(e) == name).ToList();
+        if (named.Count == 0)
+        {
+            if (_code.Mentions($"\"{name}\"") || _code.Mentions($"nameof({name})")) return null;
+            string hint = CodeModel.Closest(name, _root.DescendantsAndSelf().Select(NameOf).OfType<string>()) is { } better ? $" Did you mean '{better}'?" : "";
+            return $"No element is named '{name}'.{hint}";
+        }
+        return !inTemplate && binding.Element != _root && named.All(e => e.Ancestors().Any(IsTemplate))
+            ? $"'{name}' is inside a template, where it is not visible from the outside." : null;
+    }
+
+    private static bool IsTemplate(XElement element) =>
+        element.Name.LocalName is "DataTemplate" or "HierarchicalDataTemplate" or "ControlTemplate" or "ItemsPanelTemplate";
 
     private static string Article(Accessibility accessibility) => accessibility switch
     {

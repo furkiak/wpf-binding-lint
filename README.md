@@ -47,7 +47,7 @@ The exit code is 1 when something is found, so it can fail a CI build. Suppress 
 
 ```yaml
 - run: dotnet restore   # optional: lets it read the types of your NuGet packages
-- uses: furkiak/wpf-binding-lint@v0.1.0
+- uses: furkiak/wpf-binding-lint@v0.2.0
   with:
     path: .
 ```
@@ -59,6 +59,8 @@ The exit code is 1 when something is found, so it can fail a CI build. Suppress 
 | <a id="wbl001"></a>WBL001 | The path names a property that does not exist on the source type. |
 | <a id="wbl002"></a>WBL002 | The path names a field, a method, or a property that is not public. |
 | <a id="wbl003"></a>WBL003 | A two-way binding to a property without a public setter, which throws when the window opens. |
+| <a id="wbl004"></a>WBL004 | `ElementName` that finds nothing: no element has that name, it is inside a template, or the binding is in a `ContextMenu` or `ToolTip`. |
+| <a id="wbl005"></a>WBL005 | A binding on a `DataGrid` column, such as `Visibility` or `Header`. A column has no DataContext, so it never gets a value. |
 
 ## How it knows the DataContext
 
@@ -74,7 +76,7 @@ A large code base takes a few seconds: WolvenKit, with 18,613 C# files and 144 X
 
 **When it does not know the type, it says nothing.** The last line always tells how many bindings were checked. Those it skips have a source only known at run time, or a type from a package that is not restored.
 
-On eleven open source WPF code bases with their packages restored where that was possible, it checked 12,282 of 18,394 bindings (67%) and reported 11: nine in [WolvenKit](https://github.com/WolvenKit/WolvenKit) and two in the gallery app of [WPF UI](https://github.com/lepoco/wpfui). Each was compared with the source by hand.
+On eleven open source WPF code bases with their packages restored where that was possible, it checked 12,293 of 18,394 bindings (67%) and reported 22: 15 in [WolvenKit](https://github.com/WolvenKit/WolvenKit), four in [HandyControl](https://github.com/HandyOrg/HandyControl), two in the gallery app of [WPF UI](https://github.com/lepoco/wpfui) and one in the demo of [Material Design In XAML](https://github.com/MaterialDesignInXAML/MaterialDesignInXamlToolkit). Each was compared with the source by hand.
 
 ## License
 

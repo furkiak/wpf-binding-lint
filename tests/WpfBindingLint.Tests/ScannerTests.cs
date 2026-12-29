@@ -82,6 +82,61 @@ public sealed class ScannerTests : IDisposable
         Assert.All(found, f => Assert.StartsWith("WBL003", f));
     }
 
+    // What WPF does in each of these cases was tried in a real window, with the binding trace on.
+    [Theory]
+    [InlineData("<TextBlock Text='{Binding Text, ElementName=Bxo}'/><TextBox x:Name='Box'/>", "No element is named 'Bxo'. Did you mean 'Box'?")]
+    [InlineData("<TextBlock><TextBlock.Text><Binding Path='Text' ElementName='Nope'/></TextBlock.Text></TextBlock>", "No element is named 'Nope'.")]
+    [InlineData("<ListBox><ListBox.ItemTemplate><DataTemplate><TextBox x:Name='In'/></DataTemplate></ListBox.ItemTemplate></ListBox><TextBlock Text='{Binding Text, ElementName=In}'/>",
+        "'In' is inside a template, where it is not visible from the outside.")]
+    [InlineData("<TextBox x:Name='Box'/><Button><Button.ContextMenu><ContextMenu><MenuItem Header='{Binding Text, ElementName=Box}'/></ContextMenu></Button.ContextMenu></Button>",
+        "'Box' cannot be found from here: a ContextMenu is not in the tree of the window.")]
+    [InlineData("<TextBox x:Name='Box'/><Button><Button.ToolTip><TextBlock Text='{Binding Text, ElementName=Box}'/></Button.ToolTip></Button>",
+        "'Box' cannot be found from here: a ToolTip is not in the tree of the window.")]
+    public void NamesThatCannotBeFound(string xaml, string message) =>
+        Assert.Equal(["WBL004: " + message], Scan(xaml, "public class Vm { }"));
+
+    [Theory]
+    [InlineData("<TextBox x:Name='Box'/><TextBlock Text='{Binding Text, ElementName=Box}'/>")]
+    [InlineData("<TextBox x:Name='Box'/><ListBox><ListBox.ItemTemplate><DataTemplate><TextBlock Text='{Binding Text, ElementName=Box}'/></DataTemplate></ListBox.ItemTemplate></ListBox>")]
+    [InlineData("<TextBox x:Name='Box'/><Popup><TextBlock Text='{Binding Text, ElementName=Box}'/></Popup>")]
+    [InlineData("<ContextMenu><ContextMenu.ItemTemplate><DataTemplate><StackPanel><TextBox x:Name='Box'/><TextBlock Text='{Binding Text, ElementName=Box}'/></StackPanel></DataTemplate></ContextMenu.ItemTemplate></ContextMenu>")]
+    [InlineData("<TextBlock Text='{Binding Text, ElementName=ByCode}'/>")]
+    [InlineData("<TextBlock Text='{Binding Text, ElementName=InOtherView}'/>")]
+    public void NamesThatAreOrMayBeFound(string xaml)
+    {
+        Write("Other.xaml", $"<UserControl x:Class=\"App.Other\" {Namespaces}><TextBox x:Name=\"InOtherView\"/></UserControl>");
+        Assert.Empty(Scan(xaml, "public class Vm { }", "DataContext = new Vm(); RegisterName(\"ByCode\", new object());"));
+    }
+
+    [Fact]
+    public void ANameScopeSetInCodeMakesAMenuWork() =>
+        Assert.Empty(Scan("<TextBox x:Name='Box'/><ContextMenu x:Name='Menu'><MenuItem Header='{Binding Text, ElementName=Box}'/></ContextMenu>",
+            "public class Vm { }", "DataContext = new Vm(); NameScope.SetNameScope(Menu, NameScope.GetNameScope(this));"));
+
+    [Theory]
+    [InlineData("<DataGridTextColumn Visibility='{Binding Shown}'/>", "DataGridTextColumn.Visibility")]
+    [InlineData("<DataGridTemplateColumn Header='{Binding DataContext.Title, RelativeSource={RelativeSource AncestorType=DataGrid}}'/>", "DataGridTemplateColumn.Header")]
+    [InlineData("<DataGridComboBoxColumn ItemsSource='{Binding Items, ElementName=Grid}'/>", "DataGridComboBoxColumn.ItemsSource")]
+    [InlineData("<DataGridTextColumn><DataGridTextColumn.Visibility><Binding Path='Shown'/></DataGridTextColumn.Visibility></DataGridTextColumn>", "DataGridTextColumn.Visibility")]
+    public void AColumnHasNoSource(string column, string what) =>
+        Assert.Equal([$"WBL005: {what} never gets a value: a DataGrid column is not in the tree, so this binding has no source."],
+            Scan($"<DataGrid x:Name='Grid'><DataGrid.Columns>{column}</DataGrid.Columns></DataGrid>", "public class Vm { public object Shown { get; } }"));
+
+    [Theory]
+    [InlineData("<DataGridTextColumn Binding='{Binding Name}'/>")]
+    [InlineData("<DataGridComboBoxColumn SelectedItemBinding='{Binding Name}'/>")]
+    [InlineData("<DataGridTextColumn Visibility='{Binding Data.Shown, Source={StaticResource Proxy}}'/>")]
+    [InlineData("<DataGridTextColumn Header='{Binding SortMemberPath, RelativeSource={RelativeSource Self}}'/>")]
+    [InlineData("<DataGridTextColumn Width='{Binding Size}'/>")]
+    [InlineData("<DataGridTextColumn><DataGridTextColumn.Header><TextBlock Text='{Binding DataContext.Title, RelativeSource={RelativeSource AncestorType=DataGrid}}'/></DataGridTextColumn.Header></DataGridTextColumn>")]
+    public void ColumnsThatWork(string column) =>
+        Assert.Empty(Scan($"<DataGrid><DataGrid.Columns>{column}</DataGrid.Columns></DataGrid>", "public class Vm { public string Title { get; } }"));
+
+    [Fact]
+    public void GridViewColumnsWork() =>
+        Assert.Empty(Scan("<ListView><ListView.View><GridView><GridViewColumn Header='{Binding Title}'/></GridView></ListView.View></ListView>",
+            "public class Vm { public string Title { get; } }"));
+
     [Fact]
     public void MvvmToolkitMembersAreKnown()
     {
