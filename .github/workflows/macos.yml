@@ -1,0 +1,19 @@
+name: macOS
+# On its own: these runners are often queued until the job is cancelled, and that would turn the whole CI red.
+on:
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - run: dotnet test -c Release
