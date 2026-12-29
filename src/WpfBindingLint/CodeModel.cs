@@ -37,6 +37,7 @@ internal sealed class CodeModel
     private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _derived = new(SymbolEqualityComparer.Default);
     private readonly Lazy<ILookup<INamedTypeSymbol, INamedTypeSymbol>> _sourceChildren;
     private readonly Lazy<ILookup<INamedTypeSymbol, INamedTypeSymbol>> _libraryChildren;
+    private readonly Dictionary<string, bool> _mentions = new(StringComparer.Ordinal);
     private readonly Dictionary<ITypeSymbol, bool> _open = new(SymbolEqualityComparer.Default);
 
     /// <summary>What the code assigns to the DataContext of a view, by view type. A null entry is something unknown.</summary>
@@ -264,9 +265,23 @@ internal sealed class CodeModel
             IMethodSymbol c when Has(c, "RelayCommand") => [CommandName(c.Name)],
             _ => Array.Empty<string>(),
         }).Distinct();
+        return Closest(name, names);
+    }
+
+    /// <summary>The candidate that looks most like the name, or null when none is close.</summary>
+    public static string? Closest(string name, IEnumerable<string> names)
+    {
         var best = names.Select(n => (Name: n, Distance: Distance(n.ToLowerInvariant(), name.ToLowerInvariant())))
             .OrderBy(x => x.Distance).ThenBy(x => x.Name, StringComparer.Ordinal).FirstOrDefault();
         return best.Name != null && best.Distance <= Math.Max(1, name.Length / 3) ? best.Name : null;
+    }
+
+    /// <summary>True when the text is somewhere in the C# code. Slow, so only for what is about to be reported.</summary>
+    public bool Mentions(string text)
+    {
+        if (!_mentions.TryGetValue(text, out bool found))
+            _mentions[text] = found = _compilation.SyntaxTrees.AsParallel().Any(t => t.GetText().ToString().Contains(text, StringComparison.Ordinal));
+        return found;
     }
 
     private static IEnumerable<ITypeSymbol> SelfAndBases(ITypeSymbol type)

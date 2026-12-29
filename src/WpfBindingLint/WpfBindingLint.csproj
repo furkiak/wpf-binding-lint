@@ -13,7 +13,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>wpf-binding-lint</ToolCommandName>
     <PackageId>wpf-binding-lint</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Authors>furkiak</Authors>
     <Description>Finds broken WPF bindings before you run the app: misspelled paths, bindings to fields, two-way bindings to read-only properties. Reads the source, no build needed.</Description>
     <PackageTags>wpf;xaml;binding;mvvm;lint;analyzer;sarif</PackageTags>
