@@ -32,7 +32,7 @@ Run `dotnet restore` first if your view models or controls use NuGet packages. T
 ```
 wpf-binding-lint                                # the current folder, recursively
 wpf-binding-lint src/MyApp                      # a folder or a single .xaml file
-wpf-binding-lint --format sarif -o wbl.sarif    # SARIF for GitHub code scanning; also json
+wpf-binding-lint --format sarif -o wbl.sarif    # SARIF for GitHub code scanning; also json and github
 wpf-binding-lint --ignore WBL003                # skip rules
 ```
 
@@ -47,10 +47,12 @@ The exit code is 1 when something is found, so it can fail a CI build. Suppress 
 
 ```yaml
 - run: dotnet restore   # optional: lets it read the types of your NuGet packages
-- uses: furkiak/wpf-binding-lint@v0.2.0
+- uses: furkiak/wpf-binding-lint@v0.3.0
   with:
     path: .
 ```
+
+The findings show up as annotations on the pull request and, with `upload-sarif: true` and `security-events: write` permission, in the repository's code scanning tab. It runs on Linux and Windows runners.
 
 ## Rules
 

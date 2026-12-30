@@ -23,23 +23,20 @@ runs:
       shell: bash
       run: dotnet build "$GITHUB_ACTION_PATH/src/WpfBindingLint" -c Release -o "$RUNNER_TEMP/wpf-binding-lint" -nologo -v q
     - name: Run wpf-binding-lint
+      id: run
       shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        SARIF: ${{ inputs.upload-sarif }}
       run: |
         set +e
-        dotnet "$RUNNER_TEMP/wpf-binding-lint/WpfBindingLint.dll" "${{ inputs.path }}" --format sarif -o "$RUNNER_TEMP/wpf-binding-lint.sarif" --fail-on none
-        dotnet "$RUNNER_TEMP/wpf-binding-lint/WpfBindingLint.dll" "${{ inputs.path }}" --format json --fail-on none > "$RUNNER_TEMP/wpf-binding-lint.json"
-        python3 - "$RUNNER_TEMP/wpf-binding-lint.json" "${{ inputs.path }}" <<'PY'
-        import json, os, sys
-        report = json.load(open(sys.argv[1]))
-        level = {"error": "error", "warning": "warning", "info": "notice"}
-        for f in report["findings"]:
-            path = os.path.normpath(os.path.join(sys.argv[2], f["file"]))
-            msg = f["message"].replace("%", "%25").replace("\n", "%0A")
-            print(f"::{level[f['severity']]} file={path},line={f['line']},col={f['column']},title={f['rule']}::{msg}")
-        PY
-        dotnet "$RUNNER_TEMP/wpf-binding-lint/WpfBindingLint.dll" "${{ inputs.path }}" --fail-on "${{ inputs.fail-on }}" > /dev/null
+        tool="$RUNNER_TEMP/wpf-binding-lint/WpfBindingLint.dll"
+        if [ "$SARIF" = "true" ]; then
+          dotnet "$tool" "$SCAN_PATH" --format sarif -o "$RUNNER_TEMP/wpf-binding-lint.sarif" --fail-on none
+        fi
+        dotnet "$tool" "$SCAN_PATH" --format github --fail-on "$FAIL_ON"
         echo "exit=$?" >> "$GITHUB_OUTPUT"
-      id: run
     - name: Upload SARIF
       if: inputs.upload-sarif == 'true'
       uses: github/codeql-action/upload-sarif@v3

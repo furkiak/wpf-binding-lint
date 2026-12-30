@@ -12,7 +12,12 @@ public sealed class ScannerTests : IDisposable
         "xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" " +
         "xmlns:d=\"http://schemas.microsoft.com/expression/blend/2008\" xmlns:vm=\"clr-namespace:App\"";
 
-    private void Write(string name, string text) => File.WriteAllText(Path.Combine(_dir, name), text);
+    private void Write(string name, string text)
+    {
+        string file = Path.Combine(_dir, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, text);
+    }
 
     /// <summary>Scans a window whose DataContext is App.Vm; returns "rule: message" per finding.</summary>
     private List<string> Scan(string body, string vm, string codeBehind = "DataContext = new Vm();")
@@ -294,4 +299,45 @@ public sealed class ScannerTests : IDisposable
         Assert.Equal(0, Program.Run([_dir, "--ignore", "WBL001"], TextWriter.Null));
         Assert.Equal(0, Program.Run([_dir, "--fail-on", "none"], TextWriter.Null));
     }
+
+    /// <summary>GitHub looks a file up from the root of the repository, whatever folder is scanned.</summary>
+    [Theory]
+    [InlineData("src/My App", "json", "\"src/My App/Main.xaml\"")]
+    [InlineData("src/My App/Main.xaml", "json", "\"src/My App/Main.xaml\"")]
+    [InlineData("src/My App", "sarif", "\"src/My%20App/Main.xaml\"")]
+    [InlineData("src/My App", "github", "::error file=src/My App/Main.xaml,line=")]
+    [InlineData("src/My App", "text", "src/My App/Main.xaml:")]
+    [InlineData(".", "json", "\"src/My App/Main.xaml\"")]
+    public void PathsStartAtTheCurrentFolder(string path, string format, string expected)
+    {
+        Write("src/My App/Main.xaml", $"<Window x:Class=\"App.Main\" {Namespaces}><TextBlock Text=\"{{Binding Nope}}\"/></Window>");
+        Write("src/My App/Main.xaml.cs", "namespace App; public partial class Main { public Main() { DataContext = new Vm(); } } public class Vm { }");
+        string before = Environment.CurrentDirectory;
+        try
+        {
+            Environment.CurrentDirectory = _dir;
+            var output = new StringWriter();
+            Assert.Equal(1, Program.Run([path, "--format", format], output));
+            Assert.Contains(expected, output.ToString());
+        }
+        finally
+        {
+            Environment.CurrentDirectory = before;
+        }
+    }
+
+    [Fact]
+    public void PathsStartAtTheScannedFolderWhenItIsSomewhereElse()
+    {
+        Write("src/My App/Main.xaml", $"<Window x:Class=\"App.Main\" {Namespaces}><TextBlock Text=\"{{Binding Nope}}\"/></Window>");
+        Write("src/My App/Main.xaml.cs", "namespace App; public partial class Main { public Main() { DataContext = new Vm(); } } public class Vm { }");
+        var output = new StringWriter();
+        Program.Run([Path.Combine(_dir, "src"), "--format", "json"], output);
+        Assert.Contains("\"My App/Main.xaml\"", output.ToString());
+    }
+
+    [Fact]
+    public void GitHubAnnotationsAreEscaped() =>
+        Assert.Equal("::warning file=a%2Cb%3A%25.xaml,line=2,col=3,title=WBL001::50%25 of%0Ait: a, b" + Environment.NewLine,
+            Report.GitHub([new Finding(Rules.MissingProperty with { Severity = Severity.Warning }, "/r/a,b:%.xaml", 2, 3, "50% of\nit: a, b")], "/r"));
 }
